@@ -1,6 +1,8 @@
 <!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
 <title>緩柏收銀月結</title>
-<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
+<link rel="manifest" href="manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="緩柏收銀">
 <meta name="theme-color" content="#f6f5f3">
@@ -266,14 +268,14 @@ window.HB_FIREBASE = {
       get: () => r.get(),
       set: d => r.set(d).catch(e=>{throw err(e)}),
       update: d => r.set(d,{merge:true}).catch(e=>{throw err(e)}),
-      onSnapshot: (ok,bad) => r.onSnapshot({includeMetadataChanges:false}, ok, bad)
+      onSnapshot: (ok,bad) => r.onSnapshot({includeMetadataChanges:true}, ok, bad)
     };
   }
   function colRef(name, lim){
     let q = fs.collection(P(name)); if(lim) q = q.limit(lim);
     return {
       limit: n => colRef(name, n),
-      onSnapshot: (ok,bad) => q.onSnapshot(ok, bad)
+      onSnapshot: (ok,bad) => q.onSnapshot({includeMetadataChanges:true}, ok, bad)
     };
   }
   const db = { doc: docRef, collection: n => colRef(n) };
@@ -373,12 +375,21 @@ window.HB_FIREBASE = {
     if (location.hash !== "#tools" || document.getElementById("hb-tools")) return;
     const t = document.createElement("div"); t.id = "hb-tools";
     t.innerHTML = `<b>工具</b><p>${auth.currentUser ? "已登入：" + auth.currentUser.email : "尚未登入"}</p>
-      <label class="b">匯入資料檔<input type="file" accept=".json,application/json" hidden></label>
+      <label class="b" style="position:relative;overflow:hidden">選擇資料檔<input type="file" style="position:absolute;inset:0;opacity:0;width:100%;height:100%"></label>
+      <p class="f"></p><button class="go" style="display:none">開始匯入</button>
       <p class="o"></p><button class="lo">登出</button><button class="x">關閉</button>`;
-    t.querySelector("input").onchange = async e => {
-      const f = e.target.files[0]; if (!f) return; const o = t.querySelector(".o");
-      if (!confirm("確定要匯入「" + f.name + "」嗎？同名的資料會被覆蓋。")) return;
-      try { await dbReady; await importFile(f, o); } catch(er){ o.textContent = "匯入失敗：" + (er.message || er); }
+    let picked = null;
+    const inp = t.querySelector("input"), go = t.querySelector(".go"), o = t.querySelector(".o"), fp = t.querySelector(".f");
+    const onPick = () => {
+      picked = inp.files && inp.files[0]; if (!picked) return;
+      fp.textContent = "已選：" + picked.name + "（" + (picked.size/1048576).toFixed(1) + " MB）";
+      go.style.display = ""; o.textContent = "";
+    };
+    inp.addEventListener("change", onPick); inp.addEventListener("input", onPick);
+    go.onclick = async () => {
+      if (!picked) return; go.disabled = true; go.textContent = "匯入中…";
+      try { await dbReady; await importFile(picked, o); go.style.display = "none"; }
+      catch(er){ o.textContent = "匯入失敗：" + (er.message || er); go.disabled = false; go.textContent = "再試一次"; }
     };
     t.querySelector(".lo").onclick = () => auth.signOut().then(()=>location.reload());
     t.querySelector(".x").onclick = () => { t.remove(); history.replaceState(null, "", location.pathname); };

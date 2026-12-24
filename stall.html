@@ -1558,6 +1558,9 @@ function renderBackup(v){
     <div class="row"><button class="btn" id="mv-go">匯出完整資料檔</button></div>`);
   $("#bk-go").onclick=exportExcel;
   $("#mv-go").onclick=exportMove;
+  v.querySelector("section.panel").insertAdjacentHTML("beforeend",`<h2 style="margin-top:18px">工具</h2>
+    <p class="note">貼上出貨單、匯入資料檔、登出。</p><div class="row"><button class="btn" id="tl-go">打開工具</button></div>`);
+  $("#tl-go").onclick=()=>{ if(location.hash==="#tools") history.replaceState(null,"",location.pathname); location.hash="#tools"; };
 }
 
 /* ---- shell ---- */

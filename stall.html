@@ -363,6 +363,12 @@ window.HB_FIREBASE = {
   /* ---- 工具：網址後面加 #tools 開啟（匯入資料、登出） ---- */
   async function importFile(file, out){
     const data = JSON.parse(await file.text());
+    if (data.kind === "dedupe") {
+      if (!window.hbDedupe) throw new Error("請在擺攤收銀使用");
+      const r = await window.hbDedupe(data);
+      out.textContent = r.voided.length ? `完成！「${r.ev}」刪掉重複的 ${r.voided.length} 項：${r.voided.join("、")}。` : "沒有找到重複的進貨，不用修正。";
+      return;
+    }
     if (data.kind === "batch-in") {
       if (!window.hbBatchIn) throw new Error("這個頁面不能批次進貨，請在擺攤收銀匯入");
       const r = await window.hbBatchIn(data);
@@ -386,7 +392,12 @@ window.HB_FIREBASE = {
     t.innerHTML = `<b>工具</b><p>${auth.currentUser ? "已登入：" + auth.currentUser.email : "尚未登入"}</p>
       <label class="b" style="position:relative;overflow:hidden">選擇資料檔<input type="file" style="position:absolute;inset:0;opacity:0;width:100%;height:100%"></label>
       <p class="f"></p><button class="go" style="display:none">開始匯入</button>
-      <p class="o"></p><button class="lo">登出</button><button class="x">關閉</button>`;
+      <p class="o"></p>
+      <b style="margin-top:6px">貼上出貨單</b><p>每行一個商品：條碼,品名,數量,售價（可以只寫「條碼,數量」）。第一行可以寫「單號,TF-…」，避免重複進貨。</p>
+      <textarea class="pt" rows="6" style="font-size:15px;padding:10px;border:1px solid #d8cfc8;border-radius:10px;width:100%;box-sizing:border-box"></textarea>
+      <button class="pv x">檢查清單</button><div class="pl" style="font-size:14px;max-height:40vh;overflow:auto"></div>
+      <button class="pg" style="display:none">確認進貨</button>
+      <button class="lo">登出</button><button class="x xx">關閉</button>`;
     let picked = null;
     const inp = t.querySelector("input"), go = t.querySelector(".go"), o = t.querySelector(".o"), fp = t.querySelector(".f");
     const onPick = () => {
@@ -401,7 +412,44 @@ window.HB_FIREBASE = {
       catch(er){ o.textContent = "匯入失敗：" + (er.message || er); go.disabled = false; go.textContent = "再試一次"; }
     };
     t.querySelector(".lo").onclick = () => auth.signOut().then(()=>location.reload());
-    t.querySelector(".x").onclick = () => { t.remove(); history.replaceState(null, "", location.pathname); };
+    t.querySelector(".xx").onclick = () => { t.remove(); history.replaceState(null, "", location.pathname); };
+    let parsed = null;
+    const pl = t.querySelector(".pl"), pg = t.querySelector(".pg"), esc2 = x => String(x).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+    t.querySelector(".pv").onclick = () => {
+      const text = t.querySelector(".pt").value, lines = [], bad = [];
+      let ref = (text.match(/TF-\d{6}-\d+/) || [""])[0];
+      for (const raw of text.split(/\n/)) {
+        const line = raw.trim(); if (!line || /單號|送貨|單據/.test(line) && !/^\d/.test(line)) continue;
+        let tk = line.split(/[,，\t]/).map(s => s.trim()).filter((s, i, a) => s !== "" || i < a.length - 1);
+        if (tk.length === 1) tk = line.split(/\s+/);
+        const bc = (tk[0] || "").replace(/\s/g, "");
+        let name = "", qty, price;
+        if (tk.length >= 4) { name = tk[1]; qty = tk[2]; price = tk[3]; }
+        else if (tk.length === 3) { name = tk[1]; qty = tk[2]; }
+        else { qty = tk[1]; }
+        qty = Math.round(+String(qty || "").replace(/[^\d.]/g, ""));
+        price = price === undefined || price === "" ? null : Math.round(+String(price).replace(/[^\d.]/g, ""));
+        if (!/^[\w-]+$/.test(bc) || !(qty > 0)) { bad.push(line); continue; }
+        const hit = window.hbLookup && window.hbLookup(bc);
+        lines.push({ barcode: bc, name: hit ? hit.name : name, qty, price: hit ? hit.price : price, list: hit ? undefined : price, group: "京典", known: !!hit });
+      }
+      const need = lines.filter(l => !l.known && (!l.name || l.price == null));
+      pl.innerHTML = (ref ? `<p>單號：${esc2(ref)}</p>` : `<p style="color:#a2611a">沒有單號，同一張單請不要匯兩次。</p>`) +
+        lines.map(l => `<div>${l.known ? "✓" : (l.name && l.price != null ? "＋新商品" : "✗")} ${esc2(l.name || "（沒有品名）")} <span style="color:#7a6b61">${esc2(l.barcode)}</span> × ${l.qty}${!l.known && l.price != null ? "，售價 " + l.price : ""}</div>`).join("") +
+        (bad.length ? `<p style="color:#a2611a">看不懂的行（會略過）：<br>${bad.map(esc2).join("<br>")}</p>` : "") +
+        `<p><b>共 ${lines.length} 項、${lines.reduce((a, l) => a + l.qty, 0)} 件</b></p>` +
+        (need.length ? `<p style="color:#a2611a">標 ✗ 的是系統裡沒有的商品，請在那一行補上品名和售價（條碼,品名,數量,售價），再按一次檢查。</p>` : "");
+      parsed = lines.length && !need.length ? { kind: "batch-in", ref, lines } : null;
+      pg.style.display = parsed ? "" : "none";
+    };
+    pg.onclick = async () => {
+      if (!parsed || !window.hbBatchIn) return; pg.disabled = true; pg.textContent = "進貨中…";
+      try { const r = await window.hbBatchIn(parsed);
+        pl.innerHTML = `<p><b>完成！</b>${r.ev ? "已進貨到「" + esc2(r.ev) + "」：" : "已進貨："}${r.lines} 項、共 ${r.qty} 件${r.made.length ? "，新增商品：" + r.made.map(esc2).join("、") : ""}。</p>`;
+        t.querySelector(".pt").value = ""; pg.style.display = "none"; parsed = null;
+      } catch (er) { pl.insertAdjacentHTML("beforeend", `<p style="color:#a2611a">進貨失敗：${esc2(er.message || er)}</p>`); }
+      pg.disabled = false; pg.textContent = "確認進貨";
+    };
     document.body.appendChild(t);
   }
   addEventListener("hashchange", showTools);
@@ -1028,6 +1076,27 @@ window.hbBatchIn=async function(data){
   render();
   return {ev:ev.name,lines:data.lines.length,qty:data.lines.reduce((a,l)=>a+l.qty,0),made,used};
 };
+/* 一次性修正：同一場次裡，送貨單匯入和手動登記重複的進貨，刪掉一筆（有調價的那筆會保留） */
+window.hbDedupe=async function(data){
+  const ev=openEv(); if(!ev) throw new Error("請先開一個場次");
+  const ref=data.ref, byPid={};
+  for(const [date,d] of Object.entries(state.ins||{})) for(const [id,e] of Object.entries(d.entries||{})){
+    if(e.void||e.type!=="in"||e.ev!==ev.id) continue;
+    (byPid[e.pid]??=[]).push({id,date,e,tf:(e.note||"").includes(ref)});
+  }
+  const voided=[], kept=[];
+  for(const [pid,list] of Object.entries(byPid)){
+    const tf=list.filter(x=>x.tf), man=list.filter(x=>!x.tf);
+    if(!tf.length||!man.length) continue;
+    const priced=man.some(x=>x.e.listTo!=null||x.e.priceTo!=null);
+    const drop=priced?tf:man;
+    for(const x of drop) put("stockin/"+x.date,{entries:{[x.id]:{void:true,voidAt:nowIso()}}});
+    voided.push((state.catalog[pid]?.name||list[0].e.name)+(priced?"（留手動調價那筆）":""));
+  }
+  render();
+  return {ev:ev.name,voided};
+};
+window.hbLookup=bc=>{bc=String(bc).trim();for(const [pid,it] of Object.entries(state.catalog||{})) if(String(it.barcode||"").trim()===bc) return {pid,name:it.name,price:it.price}; return null};
 async function addMove(date,entry){
   const id="i-"+uid(); put("stockin/"+date,{date,entries:{[id]:entry}}); return id;
 }

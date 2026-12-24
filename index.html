@@ -377,7 +377,12 @@ window.HB_FIREBASE = {
     t.innerHTML = `<b>工具</b><p>${auth.currentUser ? "已登入：" + auth.currentUser.email : "尚未登入"}</p>
       <label class="b" style="position:relative;overflow:hidden">選擇資料檔<input type="file" style="position:absolute;inset:0;opacity:0;width:100%;height:100%"></label>
       <p class="f"></p><button class="go" style="display:none">開始匯入</button>
-      <p class="o"></p><button class="lo">登出</button><button class="x">關閉</button>`;
+      <p class="o"></p>
+      <b style="margin-top:6px">貼上出貨單</b><p>每行一個商品：條碼,品名,數量,售價（可以只寫「條碼,數量」）。第一行可以寫「單號,TF-…」，避免重複進貨。</p>
+      <textarea class="pt" rows="6" style="font-size:15px;padding:10px;border:1px solid #d8cfc8;border-radius:10px;width:100%;box-sizing:border-box"></textarea>
+      <button class="pv x">檢查清單</button><div class="pl" style="font-size:14px;max-height:40vh;overflow:auto"></div>
+      <button class="pg" style="display:none">確認進貨</button>
+      <button class="lo">登出</button><button class="x xx">關閉</button>`;
     let picked = null;
     const inp = t.querySelector("input"), go = t.querySelector(".go"), o = t.querySelector(".o"), fp = t.querySelector(".f");
     const onPick = () => {
@@ -392,7 +397,44 @@ window.HB_FIREBASE = {
       catch(er){ o.textContent = "匯入失敗：" + (er.message || er); go.disabled = false; go.textContent = "再試一次"; }
     };
     t.querySelector(".lo").onclick = () => auth.signOut().then(()=>location.reload());
-    t.querySelector(".x").onclick = () => { t.remove(); history.replaceState(null, "", location.pathname); };
+    t.querySelector(".xx").onclick = () => { t.remove(); history.replaceState(null, "", location.pathname); };
+    let parsed = null;
+    const pl = t.querySelector(".pl"), pg = t.querySelector(".pg"), esc2 = x => String(x).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+    t.querySelector(".pv").onclick = () => {
+      const text = t.querySelector(".pt").value, lines = [], bad = [];
+      let ref = (text.match(/TF-\d{6}-\d+/) || [""])[0];
+      for (const raw of text.split(/\n/)) {
+        const line = raw.trim(); if (!line || /單號|送貨|單據/.test(line) && !/^\d/.test(line)) continue;
+        let tk = line.split(/[,，\t]/).map(s => s.trim()).filter((s, i, a) => s !== "" || i < a.length - 1);
+        if (tk.length === 1) tk = line.split(/\s+/);
+        const bc = (tk[0] || "").replace(/\s/g, "");
+        let name = "", qty, price;
+        if (tk.length >= 4) { name = tk[1]; qty = tk[2]; price = tk[3]; }
+        else if (tk.length === 3) { name = tk[1]; qty = tk[2]; }
+        else { qty = tk[1]; }
+        qty = Math.round(+String(qty || "").replace(/[^\d.]/g, ""));
+        price = price === undefined || price === "" ? null : Math.round(+String(price).replace(/[^\d.]/g, ""));
+        if (!/^[\w-]+$/.test(bc) || !(qty > 0)) { bad.push(line); continue; }
+        const hit = window.hbLookup && window.hbLookup(bc);
+        lines.push({ barcode: bc, name: hit ? hit.name : name, qty, price: hit ? hit.price : price, list: hit ? undefined : price, group: "京典", known: !!hit });
+      }
+      const need = lines.filter(l => !l.known && (!l.name || l.price == null));
+      pl.innerHTML = (ref ? `<p>單號：${esc2(ref)}</p>` : `<p style="color:#a2611a">沒有單號，同一張單請不要匯兩次。</p>`) +
+        lines.map(l => `<div>${l.known ? "✓" : (l.name && l.price != null ? "＋新商品" : "✗")} ${esc2(l.name || "（沒有品名）")} <span style="color:#7a6b61">${esc2(l.barcode)}</span> × ${l.qty}${!l.known && l.price != null ? "，售價 " + l.price : ""}</div>`).join("") +
+        (bad.length ? `<p style="color:#a2611a">看不懂的行（會略過）：<br>${bad.map(esc2).join("<br>")}</p>` : "") +
+        `<p><b>共 ${lines.length} 項、${lines.reduce((a, l) => a + l.qty, 0)} 件</b></p>` +
+        (need.length ? `<p style="color:#a2611a">標 ✗ 的是系統裡沒有的商品，請在那一行補上品名和售價（條碼,品名,數量,售價），再按一次檢查。</p>` : "");
+      parsed = lines.length && !need.length ? { kind: "batch-in", ref, lines } : null;
+      pg.style.display = parsed ? "" : "none";
+    };
+    pg.onclick = async () => {
+      if (!parsed || !window.hbBatchIn) return; pg.disabled = true; pg.textContent = "進貨中…";
+      try { const r = await window.hbBatchIn(parsed);
+        pl.innerHTML = `<p><b>完成！</b>${r.ev ? "已進貨到「" + esc2(r.ev) + "」：" : "已進貨："}${r.lines} 項、共 ${r.qty} 件${r.made.length ? "，新增商品：" + r.made.map(esc2).join("、") : ""}。</p>`;
+        t.querySelector(".pt").value = ""; pg.style.display = "none"; parsed = null;
+      } catch (er) { pl.insertAdjacentHTML("beforeend", `<p style="color:#a2611a">進貨失敗：${esc2(er.message || er)}</p>`); }
+      pg.disabled = false; pg.textContent = "確認進貨";
+    };
     document.body.appendChild(t);
   }
   addEventListener("hashchange", showTools);
@@ -1311,6 +1353,35 @@ async function undoPrice(e){
   if(e.priceTo!=null&&it.price===e.priceTo) patch.price=e.priceFrom;
   await itemWrite(e.pid,patch);
 }
+window.hbLookup=bc=>{bc=String(bc).trim();for(const [pid,it] of Object.entries(state.catalog||{})) if(String(it.barcode||"").trim()===bc) return {pid,name:it.name,price:it.price}; return null};
+/* 批次進貨（貼上出貨單） */
+window.hbBatchIn=async function(data){
+  if(!db) throw new Error("需要連線才能進貨");
+  const ref=data.ref||"";
+  if(ref) for(const d of Object.values(state.ins||{})) for(const e of Object.values(d.entries||{}))
+    if(!e.void&&(e.note||"").includes(ref)) throw new Error("這張出貨單（"+ref+"）已經登記過了");
+  const stamp=new Date(Date.now()+8*3600e3-2000).toISOString().slice(0,19)+"+08:00";
+  let sort=Math.max(0,...Object.values(state.catalog).map(i=>i.sort||0));
+  const entries={}, made=[];
+  for(const l of data.lines){
+    const hit=window.hbLookup(l.barcode); let pid=hit&&hit.pid;
+    if(!pid){
+      pid="n-"+uid(); sort+=10;
+      const rec={name:l.name,price:l.price,cat:"選物",group:l.group||"京典",barcode:String(l.barcode),managed:true,active:true,safe:0,stock0:0,stockAt:stamp,sort,created:nowIso()};
+      if(l.list!=null){rec.list=l.list;rec.listHist=[{at:"2026-09-01T00:00:00+08:00",price:l.list}]}
+      await db.doc("items/"+pid).set(rec); state.catalog[pid]=rec; made.push(l.name);
+      if(!state.settings?.vendors?.[rec.group]) await db.doc("config/settings").update({vendors:{[rec.group]:{rate:75,settle:true}}});
+    }else{
+      const it=state.catalog[pid];
+      if(!it.managed){const p={managed:true,stock0:0,stockAt:stamp};await db.doc("items/"+pid).update(p);Object.assign(it,p)}
+    }
+    const it=state.catalog[pid];
+    entries["i-"+uid()]={type:"in",pid,name:it.name,group:it.group,qty:l.qty,note:(ref?ref+" ":"")+"出貨單",at:nowIso()};
+  }
+  await db.doc("stockin/"+today()).update({date:today(),entries});
+  render();
+  return {lines:data.lines.length,qty:data.lines.reduce((a,l)=>a+l.qty,0),made};
+};
 async function addMove(date,entry){
   const id="i-"+uid(), ref=db.doc("stockin/"+date), patch={entries:{[id]:entry}};
   try{await ref.update(patch)}catch(e){if(e.code!=="invalid_argument")throw e;const gt=await ref.get();if(gt.exists)await ref.update(patch);else await ref.set({date,...patch})}

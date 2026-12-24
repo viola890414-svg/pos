@@ -363,6 +363,12 @@ window.HB_FIREBASE = {
   /* ---- 工具：網址後面加 #tools 開啟（匯入資料、登出） ---- */
   async function importFile(file, out){
     const data = JSON.parse(await file.text());
+    if (data.kind === "batch-in") {
+      if (!window.hbBatchIn) throw new Error("這個頁面不能批次進貨，請在擺攤收銀匯入");
+      const r = await window.hbBatchIn(data);
+      out.textContent = `完成！已進貨到「${r.ev}」：${r.lines} 項、共 ${r.qty} 件` + (r.made.length ? `，新增商品 ${r.made.length} 項（${r.made.join("、")}）` : "") + "。";
+      return;
+    }
     const docs = Object.entries(data.docs || {}), photos = Object.entries(data.photos || {});
     let n = 0, total = docs.length + photos.length;
     const tick = () => out.textContent = `匯入中… ${n}/${total}`;
@@ -855,7 +861,7 @@ function renderIn(v){
   const showList=sel&&!isOwn(sel.group)&&(f.type==="in"||isPrice);
   const curList=sel?listAt(f.pid,FAR):null;
   if(sel&&f.list===undefined) f.list=String(curList??"");
-  if(sel&&f.sync===undefined) f.sync=sel.price===curList;
+  if(sel&&f.sync===undefined) f.sync=false;
   const label={in:"進貨",out:"退回",count:"盤點",price:"調價"}[f.type];
   v.innerHTML=`${state.readonly?"":!cur_ev?`<section class="panel"><h2>登記進出貨</h2><p class="note">目前沒有進行中的場次，請先到「收銀」開始一個場次。</p></section>`:`<section class="panel"><h2>登記進出貨・${esc(cur_ev.name)}</h2>
     <div class="seg" role="group" aria-label="類型">${[["in","進貨"],["out","退回廠商"],["count","盤點"],["price","調價"]].map(([k,nm])=>`<button data-intype="${k}" aria-pressed="${f.type===k}">${nm}</button>`).join("")}</div>
@@ -989,6 +995,39 @@ async function undoPrice(e){
   if(e.priceTo!=null&&it.price===e.priceTo) patch.price=e.priceFrom;
   await itemWrite(e.pid,patch);
 }
+/* 批次進貨：從工具匯入一張送貨單（kind:"batch-in"），進到目前的場次 */
+window.hbBatchIn=async function(data){
+  const ev=openEv(); if(!ev) throw new Error("請先開一個場次");
+  const ref=data.ref||"";
+  if(ref) for(const d of Object.values(state.ins||{})) for(const e of Object.values(d.entries||{}))
+    if(!e.void&&(e.note||"").includes(ref)) throw new Error("這張送貨單（"+ref+"）已經登記過了");
+  const byBc={}; for(const [pid,it] of Object.entries(state.catalog)) if(it.barcode) byBc[String(it.barcode)]=pid;
+  const stamp=new Date(Date.now()+8*3600e3-2000).toISOString().slice(0,19)+"+08:00";
+  let sort=Math.max(0,...Object.values(state.catalog).map(i=>i.sort||0));
+  const entries={}, made=[], used=[];
+  for(const l of data.lines){
+    let pid=byBc[String(l.barcode)], it=pid&&state.catalog[pid];
+    const group=l.group||VENDOR;
+    if(!pid){
+      pid="n-"+uid(); sort+=10;
+      const rec={name:l.name,price:l.price,cat:"選物",group,barcode:String(l.barcode),managed:true,active:true,
+        stock0:0,stockAt:stamp,sort,created:nowIso()};
+      if(l.list!=null){rec.list=l.list;rec.listHist=[{at:"2026-09-01T00:00:00+08:00",price:l.list}]}
+      put("items/"+pid,rec,"set"); state.catalog[pid]=rec; made.push(l.name);
+      if(!state.settings?.vendors?.[group]) put("config/settings",{vendors:{[group]:{rate:75,settle:true}}});
+    }else{
+      used.push(it.name);
+      const patch={};
+      if(!it.managed){patch.managed=true;patch.stock0=0;patch.stockAt=stamp}
+      if(it.active===false) patch.active=true;
+      if(Object.keys(patch).length){put("items/"+pid,patch);Object.assign(it,patch)}
+    }
+    entries["i-"+uid()]={type:"in",ev:ev.id,pid,name:state.catalog[pid].name,group:state.catalog[pid].group||group,qty:l.qty,note:(ref?ref+" ":"")+"送貨單",at:nowIso()};
+  }
+  put("stockin/"+today(),{date:today(),entries});
+  render();
+  return {ev:ev.name,lines:data.lines.length,qty:data.lines.reduce((a,l)=>a+l.qty,0),made,used};
+};
 async function addMove(date,entry){
   const id="i-"+uid(); put("stockin/"+date,{date,entries:{[id]:entry}}); return id;
 }

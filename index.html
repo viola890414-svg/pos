@@ -1178,7 +1178,7 @@ function renderIn(v){
   const showList=sel&&!isOwn(sel.group)&&(f.type==="in"||isPrice);
   const curList=sel?listAt(f.pid,FAR):null;
   if(sel&&f.list===undefined) f.list=String(curList??"");
-  if(sel&&f.sync===undefined) f.sync=sel.price===curList;
+  if(sel&&f.sync===undefined) f.sync=false;
   const label={in:"進貨",out:"退回",count:"盤點",price:"調價"}[f.type];
   v.innerHTML=`${state.readonly?"":`<section class="panel"><h2>登記進出貨</h2>
     <div class="seg" role="group" aria-label="類型">${[["in","進貨"],["out","退回廠商"],["count","盤點"],["price","調價"]].map(([k,nm])=>`<button data-intype="${k}" aria-pressed="${f.type===k}">${nm}</button>`).join("")}</div>

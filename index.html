@@ -778,8 +778,10 @@ const PAY={cash:"現金",linepay:"LINE Pay",jkopay:"街口",transfer:"轉帳",ta
 const DISC=0.8;
 const state = { settings:null, months:{}, cur:null, vendor:null, tab:"pos", staged:null, loaded:false, offline:false, readonly:false,
   catalog:{}, days:{}, tabs:{customers:["維聯"],paid:{}}, outbox:[], cart:[], ins:{}, closes:{}, rmodal:null, closeForm:null, posCat:"全部", q:"",
-  rep:"today", tabCust:null, tabMonth:null, edit:null, pf:"全部", pq:"", modal:null, net:false, syncing:false, armVoid:null };
-const LS={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+  rep:"today", tabCust:null, tabMonth:null, edit:null, pf:"全部", pq:"", pStockFirst:!!(()=>{try{return JSON.parse(localStorage.getItem("hb-psf"))}catch(e){return false}})(), modal:null, net:false, syncing:false, armVoid:null };
+const LS={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}}};
+const recentOnly=(o,n=60)=>{const cut=new Date(Date.now()+8*3600e3-n*864e5).toISOString().slice(0,10),r={};for(const k in o||{}) if(k>=cut) r[k]=o[k];return r};
+
 function nowIso(){return new Date(Date.now()+8*3600e3).toISOString().slice(0,19)+"+08:00"}
 function today(){return nowIso().slice(0,10)}
 function shiftDay(d,n){const t=new Date(d+"T12:00:00+08:00");t.setTime(t.getTime()+n*864e5);return new Date(t.getTime()+8*3600e3).toISOString().slice(0,10)}
@@ -887,9 +889,12 @@ async function monthWrite(p,data){
 }
 
 /* ---- offline outbox ---- */
-function saveLocal(){LS.set("hb-outbox",state.outbox)}
+/* 待上傳訂單最重要：存不下時先清掉畫面快取（資料庫本身另有離線快取）再存 */
+function saveLocal(){ if(LS.set("hb-outbox",state.outbox)) return;
+  try{localStorage.removeItem("hb-cache");localStorage.removeItem("st-cache")}catch(e){}
+  if(!LS.set("hb-outbox",state.outbox)) toast("這台裝置的儲存空間滿了，待上傳訂單可能存不住，請盡快連上網路"); }
 let cacheT=null;
-function saveCache(){clearTimeout(cacheT);cacheT=setTimeout(()=>LS.set("hb-cache",{catalog:state.catalog,days:state.days,ins:state.ins,closes:state.closes,tabs:state.tabs,settings:state.settings,months:state.months}),800)}
+function saveCache(){clearTimeout(cacheT);cacheT=setTimeout(()=>LS.set("hb-cache",{catalog:state.catalog,days:recentOnly(state.days),ins:recentOnly(state.ins),closes:recentOnly(state.closes),tabs:state.tabs,settings:state.settings,months:state.months}),800)}
 async function flush(){
   if(!db||state.syncing||!state.outbox.length) return;
   state.syncing=true;
@@ -1708,12 +1713,13 @@ function pListHTML(list){
   return list.map(([pid,it])=>`<div class="prow" data-edit="${esc(pid)}" role="button" tabindex="0">
       <span class="pn">${esc(it.name)}${it.active===false?' <span class="pill own">已下架</span>':""}<span class="bc">${esc(it.group)}${it.barcode?"・"+esc(it.barcode):""}</span></span>
       <span class="pr muted">${it.managed?`庫存 ${D.stock[pid]}${it.safe>0?`<span class="bc" style="${D.stock[pid]<=it.safe?"color:#c8402f;font-weight:700":""}">安全 ${it.safe}${D.stock[pid]<=it.safe?" 要補貨":""}</span>`:""}`:"—"}</span>
-      <span class="pr">${money(it.price)}${!isOwn(it.group)&&it.list!=null&&it.list!==it.price?`<span class="bc">官方 ${money(it.list)}</span>`:""}</span></div>`).join("")||`<p class="empty">沒有符合的商品</p>`;
+      <span class="pr">${money(it.price)}${!isOwn(it.group)&&it.list!=null&&it.list!==it.price?`<span class="bc">官方 ${money(it.list)}</span>`:""}<br><button class="linkbtn" type="button" data-lbl="${esc(pid)}">標籤</button></span></div>`).join("")||`<p class="empty">沒有符合的商品</p>`;
 }
 function renderProducts(v){
   const all=Object.entries(state.catalog).sort((a,b)=>(a[1].sort||0)-(b[1].sort||0));
   const q=state.pq.trim().toLowerCase(), f=state.pf;
-  const list=all.filter(([,it])=>(f==="全部"||it.group===f)&&(!q||it.name.toLowerCase().includes(q)||(it.barcode||"").toLowerCase().includes(q)));
+  const stockFirst=a=>state.pStockFirst?a.slice().sort((x,y)=>((y[1].managed&&D.stock[y[0]]>0)?1:0)-((x[1].managed&&D.stock[x[0]]>0)?1:0)):a;
+  const list=stockFirst(all.filter(([,it])=>(f==="全部"||it.group===f)&&(!q||it.name.toLowerCase().includes(q)||(it.barcode||"").toLowerCase().includes(q))));
   const e=state.edit;
   const it=e?(e==="new"?{name:"",price:0,group:"緩",cat:"選物",barcode:"",managed:true,active:true}:state.catalog[e]):null;
   v.innerHTML=`${it?`<section class="panel" id="editor"><h2>${e==="new"?"新增商品":"編輯　"+esc(it.name)}</h2>
@@ -1747,14 +1753,24 @@ function renderProducts(v){
   <section class="panel">
     <div class="row" style="justify-content:space-between"><h2>商品（${all.length}）</h2>${state.readonly?"":`<button class="btn primary" id="p-new">新增商品</button>`}</div>
     <div class="row"><input id="p-q" class="search" type="search" placeholder="搜尋品名或條碼" value="${esc(state.pq)}"></div>
-    <div class="chips">${["全部",...groups()].map(g=>`<button class="chip" data-pf="${esc(g)}" aria-pressed="${f===g}">${esc(g)}</button>`).join("")}</div>
+    <div class="chips">${["全部",...groups()].map(g=>`<button class="chip" data-pf="${esc(g)}" aria-pressed="${f===g}">${esc(g)}</button>`).join("")}<button class="chip" id="p-sf" aria-pressed="${!!state.pStockFirst}">有數量的排前面</button></div>
+    <div id="evlbl" class="lblbox" hidden><h3 id="evlbl-t"></h3><img id="evlbl-img" class="lblimg" alt="">
+        <div class="row">${downloads?`<button class="btn primary" type="button" id="evlbl-save">儲存圖片</button>`:""}<button class="btn" type="button" id="evlbl-x">收起</button><span class="note">iPad 也可以長按圖片 →「加入照片」，再到精臣 App 列印。</span></div></div>
     <div id="p-list">${pListHTML(list)}</div>
   </section>`;
   v.querySelectorAll("[data-pf]").forEach(b=>b.onclick=()=>{state.pf=b.dataset.pf;render()});
+  $("#p-sf")&&($("#p-sf").onclick=()=>{state.pStockFirst=!state.pStockFirst;LS.set("hb-psf",state.pStockFirst);render()});
   const pq=$("#p-q");pq.oninput=()=>{state.pq=pq.value;const qq=state.pq.trim().toLowerCase();
-    $("#p-list").innerHTML=pListHTML(all.filter(([,it])=>(f==="全部"||it.group===f)&&(!qq||it.name.toLowerCase().includes(qq)||(it.barcode||"").toLowerCase().includes(qq))))};
+    $("#p-list").innerHTML=pListHTML(stockFirst(all.filter(([,it])=>(f==="全部"||it.group===f)&&(!qq||it.name.toLowerCase().includes(qq)||(it.barcode||"").toLowerCase().includes(qq)))))};
   const pl=$("#p-list"), go=r=>{if(state.readonly)return;state.edit=r.dataset.edit;state.editImg=null;state.editSame=undefined;render();$("#editor").scrollIntoView({block:"start"})};
-  pl.onclick=e=>{const r=e.target.closest("[data-edit]");if(r)go(r)};
+  let evCv=null;
+  pl.onclick=async e=>{const lb=e.target.closest("[data-lbl]");
+    if(lb){e.stopPropagation();const pid=lb.dataset.lbl;evCv=await drawLabel(pid);const box=$("#evlbl");box.hidden=false;
+      $("#evlbl-t").textContent=state.catalog[pid].name+"　"+money(state.catalog[pid].price);$("#evlbl-img").src=evCv.toDataURL("image/png");
+      box.dataset.pid=pid;box.scrollIntoView({block:"nearest"});return}
+    const r=e.target.closest("[data-edit]");if(r)go(r)};
+  $("#evlbl-x")&&($("#evlbl-x").onclick=()=>{$("#evlbl").hidden=true});
+  $("#evlbl-save")&&($("#evlbl-save").onclick=()=>evCv&&evCv.toBlob(async blob=>{try{const r=await downloads.save({filename:`標籤_${state.catalog[$("#evlbl").dataset.pid].name}.png`,data:blob});if(r.status==="saved")toast("標籤圖片已儲存")}catch(err){if(err.code!=="cancelled"&&err.code!=="declined")toast("儲存失敗")}},"image/png"));
   pl.onkeydown=e=>{const r=e.target.closest("[data-edit]");if(r&&e.key==="Enter")go(r)};
   $("#p-new")&&($("#p-new").onclick=()=>{state.edit="new";state.editImg=null;state.editSame=undefined;render();$("#f-name").focus()});
   if(it){

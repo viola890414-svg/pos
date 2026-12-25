@@ -471,8 +471,10 @@ const PAY={cash:"現金",linepay:"LINE Pay",jkopay:"街口"};
 const VENDOR="京典";
 const state = { settings:null, tab:"pos", loaded:false, offline:false, readonly:false,
   catalog:{}, days:{}, events:{}, outbox:[], cart:[], ins:{}, closes:{}, rmodal:null, closeForm:null, posCat:"全部", q:"",
-  repEv:null, repDay:"all", setEv:null, inEv:null, edit:null, pf:"全部", pq:"", modal:null, net:false, syncing:false, armVoid:null, armSettle:false };
-const LS={get(k,d){try{const v=localStorage.getItem("st-"+k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem("st-"+k,JSON.stringify(v))}catch(e){}}};
+  repEv:null, repDay:"all", setEv:null, inEv:null, edit:null, pf:"全部", pq:"", pStockFirst:!!(()=>{try{return JSON.parse(localStorage.getItem("st-hb-psf"))}catch(e){return false}})(), modal:null, net:false, syncing:false, armVoid:null, armSettle:false };
+const LS={get(k,d){try{const v=localStorage.getItem("st-"+k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem("st-"+k,JSON.stringify(v));return true}catch(e){return false}}};
+const recentOnly=(o,n=60)=>{const cut=new Date(Date.now()+8*3600e3-n*864e5).toISOString().slice(0,10),r={};for(const k in o||{}) if(k>=cut) r[k]=o[k];return r};
+
 function nowIso(){return new Date(Date.now()+8*3600e3).toISOString().slice(0,19)+"+08:00"}
 function today(){return nowIso().slice(0,10)}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
@@ -546,9 +548,11 @@ function listAt(pid,ts){
 const lineList=(l,ts)=>l.list??listAt(l.pid,ts)??l.price;
 
 /* ---- offline outbox: every change is kept on this tablet first and sent when the network allows ---- */
-function saveLocal(){LS.set("outbox",state.outbox)}
+function saveLocal(){ if(LS.set("outbox",state.outbox)) return;
+  try{localStorage.removeItem("st-cache");localStorage.removeItem("hb-cache")}catch(e){}
+  if(!LS.set("outbox",state.outbox)) toast("這台裝置的儲存空間滿了，待上傳資料可能存不住，請盡快連上網路"); }
 let cacheT=null;
-function saveCache(){clearTimeout(cacheT);cacheT=setTimeout(()=>LS.set("cache",{catalog:state.catalog,days:state.days,ins:state.ins,closes:state.closes,events:state.events,settings:state.settings}),800)}
+function saveCache(){clearTimeout(cacheT);cacheT=setTimeout(()=>LS.set("cache",{catalog:state.catalog,days:recentOnly(state.days,120),ins:recentOnly(state.ins,120),closes:recentOnly(state.closes,120),events:state.events,settings:state.settings}),800)}
 const COLS={items:"catalog",stockin:"ins",closes:"closes",events:"events"};
 function deepMerge(a,b){for(const [k,v] of Object.entries(b)){if(v&&typeof v==="object"&&!Array.isArray(v)&&a[k]&&typeof a[k]==="object"&&!Array.isArray(a[k]))deepMerge(a[k],v);else a[k]=v}return a}
 function applyOp(op){
@@ -1388,16 +1392,30 @@ async function drawLabel(pid){
   if(code){c.font=`500 50px ${sans}`;c.fillText(code,M,base)}
   return cv;
 }
+function evInMap(){
+  const ev=openEv(), m={}; if(!ev) return m;
+  for(const d of Object.values(state.ins||{})) for(const e of Object.values(d.entries||{}))
+    if(!e.void&&e.ev===ev.id&&(e.type||"in")==="in") m[e.pid]=(m[e.pid]||0)+(+e.qty||0);
+  return m;
+}
 function pListHTML(list){
+  if(state.pf==="__ev"){const m=evInMap();
+    return list.map(([pid,it])=>`<div class="prow" data-edit="${esc(pid)}" role="button" tabindex="0">
+      <span class="pn">${esc(it.name)}<span class="bc">${esc(it.group)}${it.barcode?"・"+esc(it.barcode):""}</span></span>
+      <span class="pr muted">數量 ${D.stock[pid]}</span>
+      <span class="pr">${money(it.price)}<br><button class="linkbtn" type="button" data-lbl="${esc(pid)}">標籤</button></span></div>`).join("")||`<p class="empty">目前沒有有數量的商品</p>`;}
   return list.map(([pid,it])=>`<div class="prow" data-edit="${esc(pid)}" role="button" tabindex="0">
       <span class="pn">${esc(it.name)}${it.active===false?' <span class="pill own">已下架</span>':""}<span class="bc">${esc(it.group)}${it.barcode?"・"+esc(it.barcode):""}</span></span>
       <span class="pr muted">${it.managed?`庫存 ${D.stock[pid]}`:"—"}</span>
-      <span class="pr">${money(it.price)}${!isOwn(it.group)&&it.list!=null&&it.list!==it.price?`<span class="bc">官方 ${money(it.list)}</span>`:""}</span></div>`).join("")||`<p class="empty">沒有符合的商品</p>`;
+      <span class="pr">${money(it.price)}${!isOwn(it.group)&&it.list!=null&&it.list!==it.price?`<span class="bc">官方 ${money(it.list)}</span>`:""}<br><button class="linkbtn" type="button" data-lbl="${esc(pid)}">標籤</button></span></div>`).join("")||`<p class="empty">沒有符合的商品</p>`;
 }
 function renderProducts(v){
   const all=Object.entries(state.catalog).sort((a,b)=>(a[1].sort||0)-(b[1].sort||0));
   const q=state.pq.trim().toLowerCase(), f=state.pf;
-  const list=all.filter(([,it])=>(f==="全部"||it.group===f)&&(!q||it.name.toLowerCase().includes(q)||(it.barcode||"").toLowerCase().includes(q)));
+  const evm=f==="__ev"?evInMap():null;
+  const pass=([pid,it])=>(f==="全部"||(f==="__ev"?(it.managed&&D.stock[pid]>0):it.group===f))&&(!q||it.name.toLowerCase().includes(q)||(it.barcode||"").toLowerCase().includes(q));
+  const stockFirst=a=>state.pStockFirst?a.slice().sort((x,y)=>((y[1].managed&&D.stock[y[0]]>0)?1:0)-((x[1].managed&&D.stock[x[0]]>0)?1:0)):a;
+  const list=stockFirst(all.filter(pass));
   const e=state.edit;
   const it=e?(e==="new"?{name:"",price:0,group:VENDOR,cat:"選物",barcode:"",managed:true,active:true}:state.catalog[e]):null;
   v.innerHTML=`${it?`<section class="panel" id="editor"><h2>${e==="new"?"新增商品":"編輯　"+esc(it.name)}</h2>
@@ -1429,14 +1447,24 @@ function renderProducts(v){
   <section class="panel">
     <div class="row" style="justify-content:space-between"><h2>商品（${all.length}）</h2>${state.readonly?"":`<button class="btn primary" id="p-new">新增商品</button>`}</div>
     <div class="row"><input id="p-q" class="search" type="search" placeholder="搜尋品名或條碼" value="${esc(state.pq)}"></div>
-    <div class="chips">${["全部",...groups()].map(g=>`<button class="chip" data-pf="${esc(g)}" aria-pressed="${f===g}">${esc(g)}</button>`).join("")}</div>
+    <div class="chips"><button class="chip" id="p-sf" aria-pressed="${!!state.pStockFirst}">有數量的排前面</button>${["全部",...groups()].map(g=>`<button class="chip" data-pf="${esc(g)}" aria-pressed="${f===g}">${esc(g)}</button>`).join("")}</div>
+    <div id="evlbl" class="lblbox" hidden><h3 id="evlbl-t"></h3><img id="evlbl-img" class="lblimg" alt="">
+        <div class="row">${downloads?`<button class="btn primary" type="button" id="evlbl-save">儲存圖片</button>`:""}<button class="btn" type="button" id="evlbl-x">收起</button><span class="note">iPad 也可以長按圖片 →「加入照片」，再到精臣 App 列印。</span></div></div>
     <div id="p-list">${pListHTML(list)}</div>
   </section>`;
   v.querySelectorAll("[data-pf]").forEach(b=>b.onclick=()=>{state.pf=b.dataset.pf;render()});
+  $("#p-sf")&&($("#p-sf").onclick=()=>{state.pStockFirst=!state.pStockFirst;LS.set("hb-psf",state.pStockFirst);render()});
   const pq=$("#p-q");pq.oninput=()=>{state.pq=pq.value;const qq=state.pq.trim().toLowerCase();
-    $("#p-list").innerHTML=pListHTML(all.filter(([,it])=>(f==="全部"||it.group===f)&&(!qq||it.name.toLowerCase().includes(qq)||(it.barcode||"").toLowerCase().includes(qq))))};
+    $("#p-list").innerHTML=pListHTML(stockFirst(all.filter(([pid,it])=>(f==="全部"||(f==="__ev"?(it.managed&&D.stock[pid]>0):it.group===f))&&(!qq||it.name.toLowerCase().includes(qq)||(it.barcode||"").toLowerCase().includes(qq)))))};
   const pl=$("#p-list"), go=r=>{if(state.readonly)return;state.edit=r.dataset.edit;state.editImg=null;state.editSame=undefined;render();$("#editor").scrollIntoView({block:"start"})};
-  pl.onclick=e=>{const r=e.target.closest("[data-edit]");if(r)go(r)};
+  let evCv=null;
+  pl.onclick=async e=>{const lb=e.target.closest("[data-lbl]");
+    if(lb){e.stopPropagation();const pid=lb.dataset.lbl;evCv=await drawLabel(pid);const box=$("#evlbl");box.hidden=false;
+      $("#evlbl-t").textContent=state.catalog[pid].name+"　"+money(state.catalog[pid].price);$("#evlbl-img").src=evCv.toDataURL("image/png");
+      box.dataset.pid=pid;box.scrollIntoView({block:"nearest"});return}
+    const r=e.target.closest("[data-edit]");if(r)go(r)};
+  $("#evlbl-x")&&($("#evlbl-x").onclick=()=>{$("#evlbl").hidden=true});
+  $("#evlbl-save")&&($("#evlbl-save").onclick=()=>evCv&&evCv.toBlob(async blob=>{try{const r=await downloads.save({filename:`標籤_${state.catalog[$("#evlbl").dataset.pid].name}.png`,data:blob});if(r.status==="saved")toast("標籤圖片已儲存")}catch(err){if(err.code!=="cancelled"&&err.code!=="declined")toast("儲存失敗")}},"image/png"));
   pl.onkeydown=e=>{const r=e.target.closest("[data-edit]");if(r&&e.key==="Enter")go(r)};
   $("#p-new")&&($("#p-new").onclick=()=>{state.edit="new";state.editImg=null;state.editSame=undefined;render();$("#f-name").focus()});
   if(it){
